@@ -409,6 +409,7 @@ void pa_covered_screens(int32_t own_wid, const PaRect *screens, int32_t count, u
         out_covered[i] = 0;
     }
     @autoreleasepool {
+        pid_t self_pid = getpid();
         CGWindowListOption opts = own_wid != 0 ? kCGWindowListOptionOnScreenAboveWindow : kCGWindowListOptionOnScreenOnly;
         CFArrayRef list = CGWindowListCopyWindowInfo(opts, (CGWindowID)own_wid);
         if (!list) {
@@ -418,7 +419,8 @@ void pa_covered_screens(int32_t own_wid, const PaRect *screens, int32_t count, u
         for (CFIndex i = 0; i < n; i++) {
             NSDictionary *w = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
             int32_t wid = [w[(id)kCGWindowNumber] intValue];
-            if (own_wid != 0 && wid == own_wid) {
+            int32_t owner_pid = [w[(id)kCGWindowOwnerPID] intValue];
+            if ((own_wid != 0 && wid == own_wid) || owner_pid == (int32_t)self_pid) {
                 continue;
             }
             double alpha = [w[(id)kCGWindowAlpha] doubleValue];
@@ -466,6 +468,7 @@ static void pa_refresh_occluders(PaWindowCache *cache, int32_t own_wid, int64_t 
     cache->updated_ns = now_ns;
     cache->own_wid = own_wid;
     cache->count = 0;
+    pid_t self_pid = getpid();
     CGWindowListOption opts = own_wid != 0 ? kCGWindowListOptionOnScreenAboveWindow : kCGWindowListOptionOnScreenOnly;
     CFArrayRef list = CGWindowListCopyWindowInfo(opts, (CGWindowID)own_wid);
     if (!list) {
@@ -475,8 +478,12 @@ static void pa_refresh_occluders(PaWindowCache *cache, int32_t own_wid, int64_t 
     for (CFIndex i = 0; i < n; i++) {
         NSDictionary *w = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
         int32_t wid = [w[(id)kCGWindowNumber] intValue];
+        int32_t owner_pid = [w[(id)kCGWindowOwnerPID] intValue];
         if (own_wid != 0 && wid == own_wid) {
             break;
+        }
+        if (owner_pid == (int32_t)self_pid) {
+            continue;
         }
         double alpha = [w[(id)kCGWindowAlpha] doubleValue];
         if (alpha <= 0.01) {
@@ -518,6 +525,30 @@ static void pa_refresh_occluders(PaWindowCache *cache, int32_t own_wid, int64_t 
     CFRelease(list);
 }
 
+static uint8_t pa_point_visible_on_desktop(CGPoint gpt, int32_t own_wid) {
+    // Cache WindowServer occlusion bounds for 120 ms (always refreshing on click press)
+    // so cursor tracking stays smooth at 30 FPS without 30 XPC window-list copies/sec.
+    static PaWindowCache cache = {0};
+    uint8_t down =
+        CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) ||
+        CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonCenter);
+    int64_t now_ns = pa_qpc_ns();
+    if (cache.updated_ns == 0 ||
+        cache.own_wid != own_wid ||
+        (down && !cache.prev_down) ||
+        (now_ns - cache.updated_ns) >= 120000000LL) {
+        pa_refresh_occluders(&cache, own_wid, now_ns);
+    }
+    cache.prev_down = down ? 1 : 0;
+
+    for (int32_t i = 0; i < cache.count; i++) {
+        if (CGRectContainsPoint(cache.rects[i], gpt)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 uint8_t pa_cursor_on_desktop(void *ns_view, int32_t own_wid, double *out_px_x, double *out_px_y) {
     if (!ns_view || !out_px_x || !out_px_y) {
         return 0;
@@ -542,31 +573,7 @@ uint8_t pa_cursor_on_desktop(void *ns_view, int32_t own_wid, double *out_px_x, d
         if (gpt.x < cgWinX || gpt.y < cgWinY || gpt.x >= cgWinX + frame.size.width || gpt.y >= cgWinY + frame.size.height) {
             return 0;
         }
-
-        // Cache WindowServer occlusion bounds for 120 ms (always refreshing on click press)
-        // so cursor tracking stays smooth at 30 FPS without 30 XPC window-list copies/sec.
-        static PaWindowCache cache = {0};
-        uint8_t down =
-            CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) ||
-            CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonCenter);
-        int64_t now_ns = pa_qpc_ns();
-        if (cache.updated_ns == 0 ||
-            cache.own_wid != own_wid ||
-            (down && !cache.prev_down) ||
-            (now_ns - cache.updated_ns) >= 120000000LL) {
-            pa_refresh_occluders(&cache, own_wid, now_ns);
-        }
-        cache.prev_down = down ? 1 : 0;
-
-        uint8_t visible = 1;
-        for (int32_t i = 0; i < cache.count; i++) {
-            if (CGRectContainsPoint(cache.rects[i], gpt)) {
-                visible = 0;
-                break;
-            }
-        }
-
-        if (!visible) {
+        if (!pa_point_visible_on_desktop(gpt, own_wid)) {
             return 0;
         }
         double scale = [win backingScaleFactor];
@@ -575,6 +582,35 @@ uint8_t pa_cursor_on_desktop(void *ns_view, int32_t own_wid, double *out_px_x, d
         }
         *out_px_x = (gpt.x - cgWinX) * scale;
         *out_px_y = (gpt.y - cgWinY) * scale;
+        return 1;
+    }
+}
+
+uint8_t pa_cursor_on_desktop_span(const PaRect *parts, int32_t count, PaRect span_rect, double scale, double *out_px_x, double *out_px_y) {
+    if (!parts || count <= 0 || !out_px_x || !out_px_y || scale <= 0.0) {
+        return 0;
+    }
+    @autoreleasepool {
+        CGEventRef ev = CGEventCreate(NULL);
+        if (!ev) {
+            return 0;
+        }
+        CGPoint gpt = CGEventGetLocation(ev);
+        CFRelease(ev);
+
+        uint8_t inside = 0;
+        for (int32_t i = 0; i < count; i++) {
+            PaRect p = parts[i];
+            if (gpt.x >= (double)p.x && gpt.y >= (double)p.y && gpt.x < (double)(p.x + p.w) && gpt.y < (double)(p.y + p.h)) {
+                inside = 1;
+                break;
+            }
+        }
+        if (!inside || !pa_point_visible_on_desktop(gpt, 0)) {
+            return 0;
+        }
+        *out_px_x = (gpt.x - (double)span_rect.x) * scale;
+        *out_px_y = (gpt.y - (double)span_rect.y) * scale;
         return 1;
     }
 }

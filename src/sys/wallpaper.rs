@@ -449,6 +449,20 @@ pub fn startle_button_down() -> bool {
 }
 
 #[cfg(target_os = "macos")]
+pub fn cursor_on_desktop_span(parts: &[(i32, i32, i32, i32)], span_rect: (i32, i32, i32, i32), scale: f64) -> Option<(i32, i32)> {
+    let rects: Vec<super::macos_ffi::PaRect> = parts.iter().map(|s| super::macos_ffi::PaRect { x: s.0, y: s.1, w: s.2, h: s.3 }).collect();
+    let span = super::macos_ffi::PaRect { x: span_rect.0, y: span_rect.1, w: span_rect.2, h: span_rect.3 };
+    let (mut x, mut y) = (0.0f64, 0.0f64);
+    let ok = unsafe { super::macos_ffi::pa_cursor_on_desktop_span(rects.as_ptr(), rects.len() as i32, span, scale, &mut x, &mut y) };
+    (ok != 0).then(|| (x.round() as i32, y.round() as i32))
+}
+
+#[cfg(target_os = "macos")]
+pub fn desktop_covered_all(screens: &[(i32, i32, i32, i32)]) -> bool {
+    !screens.is_empty() && covered_screens(0, screens).iter().all(|c| *c)
+}
+
+#[cfg(target_os = "macos")]
 pub fn feed_button_down() -> bool {
     let (mut left, mut opt) = (0u8, 0u8);
     unsafe { super::macos_ffi::pa_mouse_buttons(&mut left, std::ptr::null_mut(), &mut opt) };
