@@ -456,9 +456,14 @@ void pa_covered_screens(int32_t own_wid, const PaRect *screens, int32_t count, u
 }
 
 typedef struct {
+    CGRect rect;
+    uint8_t ours; // one of the aquarium's own desktop windows
+} PaWindow;
+
+typedef struct {
     int64_t updated_ns;
     int32_t own_wid;
-    CGRect *rects;
+    PaWindow *windows; // front to back
     int32_t count;
     int32_t cap;
     uint8_t prev_down;
@@ -482,9 +487,6 @@ static void pa_refresh_occluders(PaWindowCache *cache, int32_t own_wid, int64_t 
         if (own_wid != 0 && wid == own_wid) {
             break;
         }
-        if (owner_pid == (int32_t)self_pid) {
-            continue;
-        }
         double alpha = [w[(id)kCGWindowAlpha] doubleValue];
         if (alpha <= 0.01) {
             continue;
@@ -497,6 +499,9 @@ static void pa_refresh_occluders(PaWindowCache *cache, int32_t own_wid, int64_t 
             [b[@"Height"] doubleValue]
         );
         int layer = [w[(id)kCGWindowLayer] intValue];
+        // Only our desktop windows are the aquarium. The menu of the menu bar icon is ours too, but
+        // it lies over the desktop like any other window: a click on an item must not feed the fish.
+        uint8_t ours = owner_pid == (int32_t)self_pid && layer < 0;
         NSString *owner = w[(id)kCGWindowOwnerName] ?: @"";
         if (layer < 0) {
             // Desktop icons (Finder) and WindowManager backdrop do not block desktop clicks;
@@ -513,14 +518,16 @@ static void pa_refresh_occluders(PaWindowCache *cache, int32_t own_wid, int64_t 
         }
         if (cache->count >= cache->cap) {
             int32_t next_cap = cache->cap > 0 ? cache->cap * 2 : 64;
-            CGRect *grown = (CGRect *)realloc(cache->rects, (size_t)next_cap * sizeof(CGRect));
+            PaWindow *grown = (PaWindow *)realloc(cache->windows, (size_t)next_cap * sizeof(PaWindow));
             if (!grown) {
                 break;
             }
-            cache->rects = grown;
+            cache->windows = grown;
             cache->cap = next_cap;
         }
-        cache->rects[cache->count++] = r;
+        cache->windows[cache->count].rect = r;
+        cache->windows[cache->count].ours = ours;
+        cache->count++;
     }
     CFRelease(list);
 }
@@ -541,9 +548,11 @@ static uint8_t pa_point_visible_on_desktop(CGPoint gpt, int32_t own_wid) {
     }
     cache.prev_down = down ? 1 : 0;
 
+    // The frontmost window under the cursor decides. When it is one of ours the desktop is in the
+    // open there; whatever comes after it in the list (the system wallpaper, for one) is below us.
     for (int32_t i = 0; i < cache.count; i++) {
-        if (CGRectContainsPoint(cache.rects[i], gpt)) {
-            return 0;
+        if (CGRectContainsPoint(cache.windows[i].rect, gpt)) {
+            return cache.windows[i].ours;
         }
     }
     return 1;

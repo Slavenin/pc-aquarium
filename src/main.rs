@@ -1668,13 +1668,7 @@ impl App {
         self.close_window();
         if let Err(e) = self.open(el, mode) {
             note!("kip değiştirilemedi: {}", "could not switch mode: {}", e);
-            #[cfg(target_os = "macos")]
-        if let Some(span) = self.span.take() {
-            for out in span.extras {
-                wallpaper::detach(out.handle);
-            }
-        }
-        self.win = None;
+            self.win = None;
             let back = if before == Mode::Wallpaper { Mode::Window } else { before };
             match self.open(el, if mode == Mode::Wallpaper { back } else { Mode::Window }) {
                 Ok(()) => {
