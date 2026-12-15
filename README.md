@@ -299,7 +299,7 @@ starts. The only data it carries is the IP-to-country table.
 
 | | |
 |---|---|
-| **Language** | Rust, about 18,000 lines (2,400 of them the Linux layer), plus ~900 lines of Objective-C (`src/sys/macos.m`) and ~970 lines of WGSL shaders |
+| **Language** | Rust, about 19,500 lines (3,300 of them the Linux layer), plus ~950 lines of Objective-C (`src/sys/macos.m`) and ~970 lines of WGSL shaders |
 | **Rendering** | [`wgpu`](https://wgpu.rs) on Vulkan, DirectX 12, or Metal: caustics, shadow map, 4× MSAA HDR scene, bloom, light shafts, tone mapping |
 | **Fish** | Meshes and scale textures built procedurally per species, animated in the vertex shader |
 | **Behaviour** | Schooling (boids), territory lanes, steering with turning inertia, feeding, fleeing the shark |
