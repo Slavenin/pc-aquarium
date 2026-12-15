@@ -439,13 +439,16 @@ fn parse_args() -> Result<Option<Cli>, String> {
             "--wallpaper-strategy" => {
                 cli.strategy = match value("--wallpaper-strategy")?.to_lowercase().as_str() {
                     "progman" => Some(Strategy::Progman),
-                    // Linux: masaüstü katmanında öteki pencerelerin üstü ya da altı, ya da en alt.
+                    // Linux: masaüstü katmanında öteki pencerelerin üstü ya da altı, en alt, ya da
+                    // Plasma'nın saydamlaştırılan masaüstünün altı.
                     #[cfg(target_os = "linux")]
                     "above" => Some(Strategy::Above),
                     #[cfg(target_os = "linux")]
                     "below" => Some(Strategy::Below),
                     #[cfg(target_os = "linux")]
                     "bottom" => Some(Strategy::Bottom),
+                    #[cfg(target_os = "linux")]
+                    "plasma" => Some(Strategy::Plasma),
                     _ => Some(Strategy::WorkerW),
                 }
             }
@@ -1630,6 +1633,12 @@ impl App {
                 marks[5] = Instant::now();
                 self.frames += 1;
                 self.fps_n += 1;
+                // Linux, KDE Plasma: ilk kareler çizilince Plasma'dan masaüstünü saydamlaştırması
+                // istenir; akvaryum sonra onun altına iner.
+                #[cfg(target_os = "linux")]
+                if self.mode == Mode::Wallpaper {
+                    wallpaper::presented(win.handle);
+                }
                 if self.cli.exit_after.is_some() {
                     // Tanılama: karenin sunulduğu an ile bileştiricinin bildirdiği son yenileme anı.
                     if let Some(t) = sys::vsync::timing() {
@@ -2041,6 +2050,12 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        // Linux: sürecin sonlandırılması istendiyse olağan yoldan kapanılır (bkz. `watch_signals`).
+        #[cfg(target_os = "linux")]
+        if sys::linux::quit_requested() {
+            el.exit();
+            return;
+        }
         if let Some(mode) = self.want.take() {
             if mode != self.mode {
                 self.switch(el, mode);
@@ -2171,6 +2186,15 @@ fn main() {
     #[cfg(target_os = "linux")]
     if cli.mode == Mode::Wallpaper && sys::linux::x11::available() {
         builder.with_x11();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        sys::linux::watch_signals();
+        // Önceki çalışma Plasma'nın duvar kâğıdını geri koyamadan bittiyse şimdi konur. Duvar
+        // kâğıdı olarak açılırken gerekmez: Plasma'nın duvar kâğıdı az sonra yeniden akvaryum olacak.
+        if cli.mode != Mode::Wallpaper {
+            sys::linux::plasma::recover();
+        }
     }
     let event_loop = match builder.build() {
         Ok(l) => l,
